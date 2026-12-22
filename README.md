@@ -12,6 +12,6 @@ Add tap with:
 
 ## Teleport
 
-`Casks/teleport-suite@<major>.rb` and `Casks/teleport-connect@<major>.rb` mirror the upstream casks pinned to one major each. The [`teleport-casks`](.github/workflows/teleport-casks.yml) workflow opens a pull request, reviewed by the users in the `BUMP_REVIEWERS` repository variable, whenever a cask has a new patch or a new major is released. Closing a new-major pull request without merging it stops the workflow from proposing that major again.
+`Casks/teleport-suite@<major>.rb` and `Casks/teleport-connect@<major>.rb` mirror the upstream casks pinned to one major each. The [`teleport-casks`](.github/workflows/teleport-casks.yml) workflow merges a new minor or patch on its own once signature, `brew style` and `brew audit` pass, and opens a pull request, reviewed by the users in the `BUMP_REVIEWERS` repository variable, when a new major is released. Closing a new-major pull request without merging it stops the workflow from proposing that major again.
 
 To retire a major, delete its casks. Leave its token in the other casks' `conflicts_with`, so it keeps blocking installs next to the remaining copies.

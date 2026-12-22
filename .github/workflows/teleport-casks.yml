@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       cask:
-        description: Only bump this cask, e.g. teleport-suite@18 (empty runs everything)
+        description: Only bump this cask, e.g. teleport-suite@<major> (empty runs everything)
         required: false
         type: string
 
@@ -82,10 +82,6 @@ jobs:
             branch="chore/bump-${TARGET/@/-}"
             title="chore($TARGET): bump to $VERSION"
             pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
-            proposed="$(git show "origin/$branch:Casks/$TARGET.rb" 2>/dev/null || true)"
-            if [[ -n "$pr" && "$proposed" == *"  version \"$VERSION\""* ]]; then
-              skip="PR #$pr already proposes $VERSION"
-            fi
           else
             major="${VERSION%%.*}"
             branch="feat/add-$TARGET-$major"
@@ -134,8 +130,11 @@ jobs:
           gh auth setup-git
           git push --force origin "$BRANCH"
 
-          if [[ -n "$PR" ]]; then
-            gh pr edit "$PR" --title "$TITLE" --body "$body"
+          if [[ "$MODE" == bump ]]; then
+            if [[ -z "$PR" ]]; then
+              gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$body"
+            fi
+            gh pr merge "$BRANCH" --rebase --delete-branch
           else
             gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$body" \
               ${REVIEWERS:+--reviewer "$REVIEWERS"}
