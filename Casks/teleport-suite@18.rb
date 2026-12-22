@@ -17,6 +17,7 @@ cask "teleport-suite@18" do
   conflicts_with cask: [
     "teleport-suite",
     "teleport-suite@17",
+    "teleport-suite@19",
   ]
   depends_on :macos
 
