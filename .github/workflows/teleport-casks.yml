@@ -1,0 +1,142 @@
+name: Teleport casks
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      cask:
+        description: Only bump this cask, e.g. teleport-suite@18 (empty runs everything)
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: teleport-casks
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tasks: ${{ steps.list.outputs.tasks }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: list
+        env:
+          INPUT_CASK: ${{ inputs.cask }}
+        run: |
+          casks="$(find Casks -name 'teleport-*@*.rb' -exec basename {} .rb \; | sort | jq -Rnc '[inputs]')"
+          if [[ -n "$INPUT_CASK" ]]; then
+            tasks="$(jq -c --arg cask "$INPUT_CASK" '[.[] | select(. == $cask) | {mode: "bump", target: .}]' <<<"$casks")"
+            [[ "$tasks" != "[]" ]] || { echo "::error::Unknown cask: $INPUT_CASK"; exit 1; }
+          else
+            tasks="$(jq -c '
+              [.[] | {mode: "bump", target: .}] +
+              [map(sub("@[0-9]+$"; "")) | unique | .[] | {mode: "major", target: .}]
+            ' <<<"$casks")"
+          fi
+          echo "tasks=$tasks" >>"$GITHUB_OUTPUT"
+
+  update:
+    needs: discover
+    if: needs.discover.outputs.tasks != '[]'
+    name: ${{ matrix.mode }} ${{ matrix.target }}
+    runs-on: macos-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.discover.outputs.tasks) }}
+    env:
+      MODE: ${{ matrix.mode }}
+      TARGET: ${{ matrix.target }}
+      GH_TOKEN: ${{ github.token }}
+      HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
+
+      - id: check
+        run: |
+          case "$MODE" in
+            bump) version="$(scripts/teleport-casks check "$TARGET")" ;;
+            major) version="$(scripts/teleport-casks check-major "$TARGET")" ;;
+          esac
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+      - id: plan
+        if: steps.check.outputs.version != ''
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          if [[ "$MODE" == bump ]]; then
+            branch="chore/bump-${TARGET/@/-}"
+            title="chore($TARGET): bump to $VERSION"
+            pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+            proposed="$(git show "origin/$branch:Casks/$TARGET.rb" 2>/dev/null || true)"
+            if [[ -n "$pr" && "$proposed" == *"  version \"$VERSION\""* ]]; then
+              skip="PR #$pr already proposes $VERSION"
+            fi
+          else
+            major="${VERSION%%.*}"
+            branch="feat/add-$TARGET-$major"
+            title="feat($TARGET@$major): add major $major"
+            pr=""
+            # A closed PR means the major was turned down: never propose it again
+            existing="$(gh pr list --head "$branch" --state all --json number --jq '.[0].number // empty')"
+            if [[ -n "$existing" ]]; then
+              skip="PR #$existing already handled major $major"
+            fi
+          fi
+          if [[ -n "${skip:-}" ]]; then
+            echo "$skip"
+            echo "skip=true" >>"$GITHUB_OUTPUT"
+          fi
+          {
+            echo "branch=$branch"
+            echo "title=$title"
+            echo "pr=$pr"
+          } >>"$GITHUB_OUTPUT"
+
+      - if: steps.check.outputs.version != '' && steps.plan.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          case "$MODE" in
+            bump) scripts/teleport-casks apply "$TARGET" "$VERSION" ;;
+            major) scripts/teleport-casks add-major "$TARGET" "$VERSION" ;;
+          esac
+
+      - if: steps.check.outputs.version != '' && steps.plan.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+          BRANCH: ${{ steps.plan.outputs.branch }}
+          TITLE: ${{ steps.plan.outputs.title }}
+          PR: ${{ steps.plan.outputs.pr }}
+          REVIEWERS: ${{ vars.BUMP_REVIEWERS }}
+        run: |
+          body="Artifact signed by Gravitational (team QH8AA5B8UP), \`brew style\` and \`brew audit --cask --strict --online\` pass."
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git add Casks
+          git commit -m "$TITLE"
+          gh auth setup-git
+          git push --force origin "$BRANCH"
+
+          if [[ -n "$PR" ]]; then
+            gh pr edit "$PR" --title "$TITLE" --body "$body"
+          else
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$body" \
+              ${REVIEWERS:+--reviewer "$REVIEWERS"}
+          fi
