@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+#
+# Maintains the Teleport casks pinned to a major (Casks/<product>@<major>.rb).
+#
+# Usage:
+#   scripts/teleport-casks check <cask>
+#       Prints the latest patch of the cask's major when newer than the cask
+#       and already on the CDN, prints nothing otherwise.
+#   scripts/teleport-casks apply <cask> <version>
+#       Downloads the artifact, checks the Gravitational signature, writes
+#       version, sha256 and the minimum macOS into the cask, runs brew style
+#       and brew audit.
+#   scripts/teleport-casks check-major <product>
+#       Prints the latest version of a major newer than every cask of the
+#       product when already on the CDN, prints nothing otherwise.
+#   scripts/teleport-casks add-major <product> <version>
+#       Creates the cask of the new major from the newest existing one, adds
+#       it to conflicts_with of every cask of the product, then runs apply.
+#
+# TAP selects the tap the casks are loaded from (default beliven-it/tap).
+# Runs on macOS only.
+
+set -euo pipefail
+
+readonly TEAM_ID="QH8AA5B8UP"
+readonly DOWNLOADS_PAGE="https://goteleport.com/download/all-downloads/"
+readonly BROWSER_UA="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+TAP="${TAP:-beliven-it/tap}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+log() { echo "$*" >&2; }
+die() { log "error: $*"; exit 1; }
+
+cask_info() {
+  brew info --cask --json=v2 "$TAP/$1" | jq -r ".casks[0].$2"
+}
+
+artifact_url() {
+  local cask="$1" version="$2" current url
+  current="$(cask_info "$cask" version)"
+  url="$(cask_info "$cask" url)"
+  echo "${url//$current/$version}"
+}
+
+on_cdn() {
+  curl -fsSIL -o /dev/null "$1"
+}
+
+newest_cask() {
+  local product="$1" file newest="" major max=0
+  for file in "$ROOT/Casks/$product"@*.rb; do
+    [[ -e "$file" ]] || continue
+    major="${file##*@}"
+    major="${major%.rb}"
+    if ((major > max)); then
+      max="$major"
+      newest="$product@$major"
+    fi
+  done
+  [[ -n "$newest" ]] || die "no cask for $product"
+  echo "$newest"
+}
+
+check() {
+  local cask="$1" result latest url
+  result="$(brew livecheck --cask --json "$TAP/$cask")"
+  if [[ "$(jq -r '.[0].version.outdated' <<<"$result")" != "true" ]]; then
+    log "$cask: up to date ($(jq -r '.[0].version.current' <<<"$result"))"
+    return
+  fi
+  latest="$(jq -r '.[0].version.latest' <<<"$result")"
+  url="$(artifact_url "$cask" "$latest")"
+  if ! on_cdn "$url"; then
+    log "$cask: $latest is listed but not on the CDN yet, skipping"
+    return
+  fi
+  log "$cask: $latest available"
+  echo "$latest"
+}
+
+check_major() {
+  local product="$1" template current candidates version
+  template="$(newest_cask "$product")"
+  current="${template##*@}"
+  candidates="$(curl -fsSL -A "$BROWSER_UA" "$DOWNLOADS_PAGE" |
+    perl -nle 'print $1 while /["'"'"']v?(\d+\.\d+\.\d+)["'"'"']/g' |
+    awk -F. -v current="$current" '$1 > current' | sort -urV | head -n 20)"
+  # Unrelated version strings on the page are filtered out by the CDN lookup
+  for version in $candidates; do
+    if on_cdn "$(artifact_url "$template" "$version")"; then
+      log "$product: major ${version%%.*} available ($version)"
+      echo "$version"
+      return
+    fi
+  done
+  log "$product: no major newer than $current on the CDN"
+}
+
+macos_symbol() {
+  [[ "$1" =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "invalid macOS version: $1"
+  brew ruby -e "puts MacOSVersion.new('$1').to_sym" | tail -n 1
+}
+
+inspect_pkg() {
+  local signature
+  signature="$(pkgutil --check-signature "$1")" || die "$1 is not signed"
+  [[ "$signature" == *"Developer ID Installer: "*"($TEAM_ID)"* ]] ||
+    die "$1 is not signed by team $TEAM_ID"
+}
+
+# Prints the minimum macOS version the app declares
+inspect_dmg() {
+  local mount app signature ok=true min_os=""
+  mount="$(mktemp -d)"
+  hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$1" >/dev/null
+  for app in "$mount"/*.app; do
+    if codesign --verify --deep --strict "$app"; then
+      signature="$(codesign -dv "$app" 2>&1)"
+      [[ $'\n'"$signature"$'\n' == *$'\n'"TeamIdentifier=$TEAM_ID"$'\n'* ]] || ok=false
+    else
+      ok=false
+    fi
+    min_os="$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "$app/Contents/Info.plist" 2>/dev/null || true)"
+  done
+  hdiutil detach "$mount" >/dev/null
+  [[ "$ok" == true ]] || die "$1 contains an app not signed by team $TEAM_ID"
+  echo "$min_os"
+}
+
+apply() {
+  local cask="$1" version="$2" url file sha256 min_os=""
+  [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || die "invalid version: $version"
+  file="$ROOT/Casks/$cask.rb"
+  [[ -f "$file" ]] || die "$file not found"
+
+  url="$(artifact_url "$cask" "$version")"
+  WORKDIR="$(mktemp -d)"
+  trap 'rm -rf "$WORKDIR"' EXIT
+  local artifact
+  artifact="$WORKDIR/$(basename "${url//%20/ }")"
+  log "$cask: downloading $url"
+  curl -fsSL -o "$artifact" "$url"
+  sha256="$(shasum -a 256 "$artifact" | awk '{print $1}')"
+
+  case "$artifact" in
+    *.pkg) inspect_pkg "$artifact" ;;
+    *.dmg) min_os="$(inspect_dmg "$artifact")" ;;
+    *) die "no signature check for $artifact" ;;
+  esac
+
+  VERSION="$version" SHA256="$sha256" perl -pi -e '
+    s/^  version ".*"$/  version "$ENV{VERSION}"/;
+    s/^  sha256 ".*"$/  sha256 "$ENV{SHA256}"/;
+  ' "$file"
+  if [[ -n "$min_os" ]]; then
+    MACOS="$(macos_symbol "$min_os")" perl -pi -e \
+      's/^  depends_on macos: :\w+$/  depends_on macos: :$ENV{MACOS}/' "$file"
+  fi
+
+  brew style --cask "$TAP/$cask"
+  brew audit --cask --strict --online "$TAP/$cask"
+  log "$cask: set to $version"
+}
+
+add_conflicts() {
+  local file="$1" self="$2"
+  shift 2
+  SELF="$self" ADD="$*" perl -0pi -e '
+    s{^  conflicts_with cask: (\[.*?\]|"[^"]*")\n}{
+      my %all = map { $_ => 1 } ($1 =~ /"([^"]+)"/g), split(" ", $ENV{ADD});
+      delete $all{$ENV{SELF}};
+      "  conflicts_with cask: [\n" . join("", map { "    \"$_\",\n" } sort keys %all) . "  ]\n"
+    }mse or die "no conflicts_with in $ARGV\n";
+  ' "$file"
+}
+
+add_major() {
+  local product="$1" version="$2" template old new file sibling tokens=()
+  [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || die "invalid version: $version"
+  template="$(newest_cask "$product")"
+  old="${template##*@}"
+  new="${version%%.*}"
+  ((new > old)) || die "$product@$new is not newer than $template"
+  file="$ROOT/Casks/$product@$new.rb"
+  [[ ! -e "$file" ]] || die "$file already exists"
+
+  OLD="$old" NEW="$new" perl -pe '
+    s/^(cask ".*)\@$ENV{OLD}"/$1\@$ENV{NEW}"/;
+    s/^(  name ".*) $ENV{OLD}"/$1 $ENV{NEW}"/;
+    s/\(major $ENV{OLD}\)"/(major $ENV{NEW})"/;
+    s/\(\Q$ENV{OLD}\E\(\?:/($ENV{NEW}(?:/;
+  ' "$ROOT/Casks/$template.rb" >"$file"
+
+  for sibling in "$ROOT/Casks/$product"@*.rb; do
+    sibling="$(basename "$sibling" .rb)"
+    tokens+=("$sibling")
+  done
+  for sibling in "${tokens[@]}"; do
+    add_conflicts "$ROOT/Casks/$sibling.rb" "$sibling" "${tokens[@]}"
+  done
+
+  apply "$product@$new" "$version"
+  for sibling in "${tokens[@]}"; do
+    brew style --cask "$TAP/$sibling"
+  done
+}
+
+case "${1:-}" in
+  check) [[ $# -eq 2 ]] || die "usage: $0 check <cask>"; check "$2" ;;
+  apply) [[ $# -eq 3 ]] || die "usage: $0 apply <cask> <version>"; apply "$2" "$3" ;;
+  check-major) [[ $# -eq 2 ]] || die "usage: $0 check-major <product>"; check_major "$2" ;;
+  add-major) [[ $# -eq 3 ]] || die "usage: $0 add-major <product> <version>"; add_major "$2" "$3" ;;
+  *) die "usage: $0 {check <cask>|apply <cask> <version>|check-major <product>|add-major <product> <version>}" ;;
+esac
