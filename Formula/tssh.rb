@@ -5,45 +5,42 @@
 class Tssh < Formula
   desc "A CLI to easily sync, list, search and connect to Goleport nodes"
   homepage ""
-  version "1.3.1"
+  version "1.4.0"
   license "MIT"
 
   depends_on "fzf"
-  depends_on "teleport"
 
   on_macos do
     if Hardware::CPU.intel?
-      url "https://github.com/beliven-it/tssh/releases/download/v1.3.1/tssh_1.3.1_darwin_amd64.tar.gz"
-      sha256 "1cdc26ac0a39bc86bfacebc37eef9a6f02b0f358b379ef7b618463c145318d55"
+      url "https://github.com/beliven-it/tssh/releases/download/v1.4.0/tssh_1.4.0_darwin_amd64.tar.gz"
+      sha256 "aa50a06bda323a8818214cd3b32a928212ef4e3b3c9f6e47a161a67460fa0fb8"
 
-      def install
+      define_method(:install) do
         bin.install "tssh"
       end
     end
     if Hardware::CPU.arm?
-      url "https://github.com/beliven-it/tssh/releases/download/v1.3.1/tssh_1.3.1_darwin_arm64.tar.gz"
-      sha256 "c5df42986c079606272e7d77b9d9ba21702a32d6ba33133900bb7efabe4fcd09"
+      url "https://github.com/beliven-it/tssh/releases/download/v1.4.0/tssh_1.4.0_darwin_arm64.tar.gz"
+      sha256 "ebfbe83cd900aaf2eeb114bc74d6145ebc215d51477b09b46785d53146d3e093"
 
-      def install
+      define_method(:install) do
         bin.install "tssh"
       end
     end
   end
 
   on_linux do
-    if Hardware::CPU.intel?
-      url "https://github.com/beliven-it/tssh/releases/download/v1.3.1/tssh_1.3.1_linux_amd64.tar.gz"
-      sha256 "707837f128f12e49886ceaf127d757473868f99668e0fad16c8585a767d53580"
-
-      def install
+    if Hardware::CPU.intel? && Hardware::CPU.is_64_bit?
+      url "https://github.com/beliven-it/tssh/releases/download/v1.4.0/tssh_1.4.0_linux_amd64.tar.gz"
+      sha256 "09c36a980f4febbef66c1af5b6301565fbbbe9730f16997c7dfc079deb79ebf6"
+      define_method(:install) do
         bin.install "tssh"
       end
     end
     if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
-      url "https://github.com/beliven-it/tssh/releases/download/v1.3.1/tssh_1.3.1_linux_arm64.tar.gz"
-      sha256 "770408e1c6a9beecb7abbe19386c056a7258e524576e4ce0d303139962991a40"
-
-      def install
+      url "https://github.com/beliven-it/tssh/releases/download/v1.4.0/tssh_1.4.0_linux_arm64.tar.gz"
+      sha256 "d1e8ec5722dae11489379e7f90d4cf4d1d3d02442f0c577146114c06ad76dc0c"
+      define_method(:install) do
         bin.install "tssh"
       end
     end
