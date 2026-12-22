@@ -14,7 +14,10 @@ cask "teleport-connect@18" do
     regex(/["']v?(18(?:\.\d+)+)["']/i)
   end
 
-  conflicts_with cask: "teleport-connect"
+  conflicts_with cask: [
+    "teleport-connect",
+    "teleport-connect@19",
+  ]
   depends_on macos: :monterey
 
   app "Teleport Connect.app"
