@@ -204,10 +204,11 @@ apply() {
   ' "$file"
   if [[ -n "$min_os" ]]; then
     MACOS="$(macos_symbol "$min_os")" perl -pi -e \
-      's/^  depends_on macos: :\w+$/  depends_on macos: :$ENV{MACOS}/' "$file"
+      's/^  depends_on (?::macos|macos: :\w+)$/  depends_on macos: :$ENV{MACOS}/' "$file"
   fi
 
-  brew style --cask "$TAP/$cask"
+  # Turns a minimum below the oldest supported macOS into a bare depends_on :macos
+  brew style --fix --cask "$TAP/$cask"
   brew audit --cask --strict --online "$TAP/$cask"
   log "$cask: set to $version"
 }
