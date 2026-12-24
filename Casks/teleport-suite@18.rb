@@ -1,9 +1,9 @@
 cask "teleport-suite@18" do
   arch arm: "arm64", intel: "amd64"
 
-  version "18.11.18"
-  sha256 arm:   "0e8ee186b8fa1028f0aa284db60aecdf67c57aa4f99c637ed2fd0af9ee029b2c",
-         intel: "6836a0b41a3ab8735d2963473380e30b5445794b99f92309f87275bdcd5cd2d7"
+  version "18.12.0"
+  sha256 arm:   "de403745536da4967396fbed81a7e368ed221a608847dcd1e85f73d253c16aef",
+         intel: "6400d1cc0e1d1c2765d5b61c73be89f170f0584df51bc9a5803e4a4e119bb0cd"
 
   url "https://cdn.teleport.dev/teleport-v#{version}-darwin-#{arch}-bin.tar.gz"
   name "Teleport 18"
@@ -22,7 +22,7 @@ cask "teleport-suite@18" do
     "teleport-suite@17",
     "teleport-suite@19",
   ]
-  depends_on :macos
+  depends_on macos: :ventura
 
   # Installed without root, unlike the upstream pkg, so that unattended installs work
   app "teleport/tsh.app"
